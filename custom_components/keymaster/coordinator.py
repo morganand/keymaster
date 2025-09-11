@@ -1462,7 +1462,10 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                     e,
                 )
                 return False
-            if usercode[ZWAVEJS_ATTR_USERCODE] in ("", "0000"):
+            if (
+                usercode.get(ZWAVEJS_ATTR_IN_USE) is False
+                or usercode.get(ZWAVEJS_ATTR_USERCODE, "") == ""
+            ):
                 _LOGGER.debug(
                     "[clear_pin_from_lock] %s: Code Slot %s: PIN Cleared",
                     kmlock.lock_name,
@@ -1939,13 +1942,19 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             usercode = usercode_slot[ZWAVEJS_ATTR_USERCODE] = usercode_resp[ZWAVEJS_ATTR_USERCODE]
             in_use = usercode_slot[ZWAVEJS_ATTR_IN_USE] = usercode_resp[ZWAVEJS_ATTR_IN_USE]
 
-        await self._sync_pin(kmlock, code_slot_num, usercode)
+        await self._sync_pin(kmlock, code_slot_num, usercode, in_use)
 
-    async def _sync_pin(self, kmlock: KeymasterLock, code_slot_num: int, usercode: str) -> None:
+    async def _sync_pin(
+        self,
+        kmlock: KeymasterLock,
+        code_slot_num: int,
+        usercode: str,
+        in_use: bool | None,
+    ) -> None:
         """Sync the pin with the lock based on conditions."""
         if not kmlock.code_slots:
             return
-        if usercode in ("", "0000"):
+        if (in_use is False) or usercode == "":
             if (
                 not kmlock.code_slots[code_slot_num].enabled
                 or not kmlock.code_slots[code_slot_num].active

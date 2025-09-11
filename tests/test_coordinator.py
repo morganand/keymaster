@@ -226,7 +226,7 @@ class TestAsyncUpdateData:
 
 
 class TestSyncPin:
-    async def test_sync_pin_treats_0000_as_empty(self, mock_coordinator):
+    async def test_sync_pin_handles_disabled_slot_with_in_use_false(self, mock_coordinator):
         kmlock = KeymasterLock(
             lock_name="Test",
             lock_entity_id="lock.test",
@@ -239,8 +239,28 @@ class TestSyncPin:
         mock_coordinator.set_pin_on_lock = AsyncMock()
         mock_coordinator.clear_pin_from_lock = AsyncMock()
 
-        await mock_coordinator._sync_pin(kmlock, 5, "0000")  # noqa: SLF001
+        await mock_coordinator._sync_pin(kmlock, 5, "0000", False)  # noqa: SLF001
 
         mock_coordinator.set_pin_on_lock.assert_not_called()
         mock_coordinator.clear_pin_from_lock.assert_not_called()
         assert kmlock.code_slots[5].synced == Synced.DISCONNECTED
+
+    async def test_sync_pin_allows_0000_code(self, mock_coordinator):
+        kmlock = KeymasterLock(
+            lock_name="Test",
+            lock_entity_id="lock.test",
+            keymaster_config_entry_id="entry",
+            code_slots={
+                5: KeymasterCodeSlot(number=5, enabled=True, active=True, pin="0000"),
+            },
+        )
+        mock_coordinator.kmlocks = {"entry": kmlock}
+        mock_coordinator.set_pin_on_lock = AsyncMock()
+        mock_coordinator.clear_pin_from_lock = AsyncMock()
+
+        await mock_coordinator._sync_pin(kmlock, 5, "0000", True)  # noqa: SLF001
+
+        mock_coordinator.set_pin_on_lock.assert_not_called()
+        mock_coordinator.clear_pin_from_lock.assert_not_called()
+        assert kmlock.code_slots[5].pin == "0000"
+        assert kmlock.code_slots[5].synced == Synced.SYNCED
