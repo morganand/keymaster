@@ -230,6 +230,19 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 await self.delete_lock_by_config_entry_id(config_entry_id)
             _LOGGER.debug("================================")
 
+    def _recalc_update_timeout(self) -> None:
+        """Recalculate coordinator update timeout based on slot count."""
+        max_slots = max(
+            (
+                len(lock.code_slots)
+                for lock in self.kmlocks.values()
+                if lock.code_slots
+            ),
+            default=0,
+        )
+        estimated = (max_slots * ZWAVE_TX_INTERVAL * 4) / ZWAVE_MAX_PARALLEL
+        self.update_timeout = max(10, estimated + 5)
+
     @staticmethod
     def _encode_pin(pin: str, unique_id: str) -> str:
         salted_pin: bytes = unique_id.encode("utf-8") + pin.encode("utf-8")
@@ -1134,6 +1147,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         _LOGGER.debug("[add_lock] %s", kmlock.lock_name)
         self.kmlocks[kmlock.keymaster_config_entry_id] = kmlock
         await self._rebuild_lock_relationships()
+        self._recalc_update_timeout()
         await self._update_door_and_lock_state()
         await self._update_listeners(kmlock)
         await self._setup_timer(kmlock)
@@ -1210,6 +1224,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 code_slot_num=code_slot_num,
             )
         await self._rebuild_lock_relationships()
+        self._recalc_update_timeout()
         await self._update_door_and_lock_state()
         await self._update_listeners(self.kmlocks[new.keymaster_config_entry_id])
         await self._setup_timer(self.kmlocks[new.keymaster_config_entry_id])
@@ -1236,6 +1251,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         )
         self.kmlocks.pop(kmlock.keymaster_config_entry_id, None)
         await self._rebuild_lock_relationships()
+        self._recalc_update_timeout()
         await self.hass.async_add_executor_job(self._write_config_to_json)
         await self.async_refresh()
         return
@@ -1874,24 +1890,34 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         self, kmlock: KeymasterLock, usercodes: list[ZwaveJSCodeSlot]
     ) -> None:
         """Update the code slots for a keymaster lock."""
-        tasks: list[Awaitable[Any]] = []
+        slot_tasks: list[Awaitable[Any]] = []
         if kmlock.code_slots:
             for code_slot_num, kmslot in kmlock.code_slots.items():
-                tasks.append(
+                slot_tasks.append(
                     self._update_slot(
                         kmlock=kmlock,
                         kmslot=kmslot,
                         code_slot_num=code_slot_num,
                     )
                 )
+        if slot_tasks:
+            results = await asyncio.gather(*slot_tasks, return_exceptions=True)
+            for res in results:
+                if isinstance(res, Exception):
+                    _LOGGER.error(
+                        "[Coordinator] %s: Error updating code slots. %s: %s",
+                        kmlock.lock_name,
+                        res.__class__.__qualname__,
+                        res,
+                    )
 
+        sync_tasks: list[Awaitable[Any]] = []
         for usercode_slot in usercodes:
-            tasks.append(
+            sync_tasks.append(
                 self._sync_usercode(kmlock=kmlock, usercode_slot=usercode_slot)
             )
-
-        if tasks:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+        if sync_tasks:
+            results = await asyncio.gather(*sync_tasks, return_exceptions=True)
             for res in results:
                 if isinstance(res, Exception):
                     _LOGGER.error(

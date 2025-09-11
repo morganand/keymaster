@@ -59,9 +59,10 @@ sys.modules["homeassistant.components.zwave_js.const"] = ha_zwave_const
 
 from custom_components.keymaster.coordinator import (
     KeymasterCoordinator,
+    ZWAVE_MAX_PARALLEL,
     ZWAVE_TX_INTERVAL,
 )
-from custom_components.keymaster.lock import KeymasterLock
+from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -281,5 +282,21 @@ class TestAsyncUpdateData:
         assert result == mock_coordinator.kmlocks
         assert "update" in caplog.text
         assert "sync" in caplog.text
+
+
+async def test_update_timeout_scales_with_slots(mock_coordinator):
+    """Coordinator timeout grows with lock size."""
+    slots = {i: KeymasterCodeSlot(number=i) for i in range(1, 100)}
+    lock = KeymasterLock(
+        lock_name="BigLock",
+        lock_entity_id="lock.big",
+        keymaster_config_entry_id="big",
+        code_slots=slots,
+    )
+    mock_coordinator.kmlocks = {"big": lock}
+    mock_coordinator.update_timeout = 10
+    mock_coordinator._recalc_update_timeout()
+    expected = (99 * ZWAVE_TX_INTERVAL * 4) / ZWAVE_MAX_PARALLEL + 5
+    assert mock_coordinator.update_timeout >= expected
 
 
