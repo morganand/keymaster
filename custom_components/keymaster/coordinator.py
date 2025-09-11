@@ -1462,7 +1462,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                     e,
                 )
                 return False
-            if usercode[ZWAVEJS_ATTR_USERCODE] == "":
+            if usercode[ZWAVEJS_ATTR_USERCODE] in ("", "0000"):
                 _LOGGER.debug(
                     "[clear_pin_from_lock] %s: Code Slot %s: PIN Cleared",
                     kmlock.lock_name,
@@ -1945,7 +1945,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         """Sync the pin with the lock based on conditions."""
         if not kmlock.code_slots:
             return
-        if not usercode:
+        if usercode in ("", "0000"):
             if (
                 not kmlock.code_slots[code_slot_num].enabled
                 or not kmlock.code_slots[code_slot_num].active
