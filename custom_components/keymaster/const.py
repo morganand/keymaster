@@ -8,7 +8,7 @@ from homeassistant.components.lock.const import LockState
 from homeassistant.const import Platform
 
 DOMAIN = "keymaster"
-VERSION = "v0.1.0-b4-async"  # this will be automatically updated as part of the release workflow
+VERSION = "v0.0.0"  # this will be automatically updated as part of the release workflow
 ISSUE_URL = "https://github.com/FutureTense/keymaster"
 PLATFORMS: list = [
     Platform.BINARY_SENSOR,
