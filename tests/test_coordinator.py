@@ -296,9 +296,11 @@ async def test_update_timeout_scales_with_slots(mock_coordinator):
     )
     mock_coordinator.kmlocks = {"big": lock}
     mock_coordinator.update_timeout = 10
+    mock_coordinator._timeout = 10
     mock_coordinator._recalc_update_timeout()
     expected = (99 * ZWAVE_TX_INTERVAL * 16) / ZWAVE_MAX_PARALLEL + 10
-    assert mock_coordinator.update_timeout >= expected
+    assert mock_coordinator._timeout >= expected
+    assert mock_coordinator.update_timeout == mock_coordinator._timeout
 
 
 async def test_add_lock_propagates_refresh_errors(mock_coordinator):
