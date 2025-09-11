@@ -2,9 +2,14 @@
 
 from unittest.mock import AsyncMock, Mock, patch
 
+import asyncio
+import logging
 import pytest
 
-from custom_components.keymaster.coordinator import KeymasterCoordinator
+from custom_components.keymaster.coordinator import (
+    KeymasterCoordinator,
+    ZWAVE_TX_INTERVAL,
+)
 from custom_components.keymaster.lock import KeymasterLock
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -175,3 +180,45 @@ class TestVerifyLockConfiguration:
         assert mock_coordinator.delete_lock_by_config_entry_id.call_count == 2
         mock_coordinator.delete_lock_by_config_entry_id.assert_any_call("invalid_entry_id_1")
         mock_coordinator.delete_lock_by_config_entry_id.assert_any_call("invalid_entry_id_2")
+
+
+class TestThrottled:
+    async def test_throttled_calls_coro_and_sleeps(self, mock_coordinator):
+        mock_coordinator._zwave_sem = asyncio.Semaphore(1)
+        coro = AsyncMock(return_value="ok")
+        with patch("asyncio.sleep", new=AsyncMock()) as sleep:
+            result = await mock_coordinator._throttled(coro, 1, test=2)
+        sleep.assert_called_once_with(ZWAVE_TX_INTERVAL)
+        coro.assert_awaited_once_with(1, test=2)
+        assert result == "ok"
+
+    async def test_throttled_logs_and_raises(self, mock_coordinator, caplog):
+        mock_coordinator._zwave_sem = asyncio.Semaphore(1)
+        coro = AsyncMock(side_effect=Exception("boom"))
+        with patch("asyncio.sleep", new=AsyncMock()):
+            with caplog.at_level(logging.ERROR):
+                with pytest.raises(Exception):
+                    await mock_coordinator._throttled(coro)
+        assert "boom" in caplog.text
+
+
+class TestAsyncUpdateData:
+    async def test_async_update_data_handles_exceptions(self, mock_coordinator, caplog):
+        mock_coordinator._initial_setup_done_event = asyncio.Event()
+        mock_coordinator._initial_setup_done_event.set()
+        mock_coordinator.kmlocks = {"1": object()}
+        mock_coordinator._quick_refresh = False
+        mock_coordinator._sync_status_counter = 0
+        mock_coordinator._cancel_quick_refresh = None
+        mock_coordinator.hass.async_add_executor_job = AsyncMock()
+        mock_coordinator._clear_pending_quick_refresh = AsyncMock()
+        mock_coordinator._schedule_quick_refresh_if_needed = AsyncMock()
+        mock_coordinator._update_door_and_lock_state = AsyncMock()
+        mock_coordinator._write_config_to_json = Mock()
+        mock_coordinator._update_lock_data = AsyncMock(side_effect=Exception("update"))
+        mock_coordinator._sync_child_locks = AsyncMock(side_effect=Exception("sync"))
+        with caplog.at_level(logging.ERROR):
+            result = await mock_coordinator._async_update_data()
+        assert result == mock_coordinator.kmlocks
+        assert "update" in caplog.text
+        assert "sync" in caplog.text

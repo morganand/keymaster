@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable, MutableMapping
+from collections.abc import Awaitable, Callable, MutableMapping
 import contextlib
 from dataclasses import fields, is_dataclass
 from datetime import datetime as dt, time as dt_time, timedelta
@@ -99,6 +99,9 @@ from .lovelace import delete_lovelace
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
+ZWAVE_MAX_PARALLEL = 2  # max in-flight messages
+ZWAVE_TX_INTERVAL = 0.2  # seconds between sends ≈5 msgs/s
+
 
 class KeymasterCoordinator(DataUpdateCoordinator):
     """Coordinator to manage keymaster locks."""
@@ -114,6 +117,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         self._sync_status_counter: int = 0
         self._quick_refresh: bool = False
         self._cancel_quick_refresh: Callable | None = None
+        self._zwave_sem = asyncio.Semaphore(ZWAVE_MAX_PARALLEL)
 
         super().__init__(
             hass,
@@ -124,6 +128,19 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         )
         self._json_folder: str = self.hass.config.path("custom_components", DOMAIN, "json_kmlocks")
         self._json_filename: str = f"{DOMAIN}_kmlocks.json"
+
+    async def _throttled(self, coro, *a, **kw):
+        async with self._zwave_sem:
+            await asyncio.sleep(ZWAVE_TX_INTERVAL)
+            try:
+                return await coro(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                _LOGGER.error(
+                    "[Coordinator] Z-Wave command failed. %s: %s",
+                    e.__class__.__qualname__,
+                    e,
+                )
+                raise
 
     async def initial_setup(self) -> None:
         """Trigger the initial async_setup."""
@@ -1339,7 +1356,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             and kmlock.zwave_js_lock_node
         ):
             try:
-                await set_usercode(kmlock.zwave_js_lock_node, code_slot_num, pin)
+                await self._throttled(
+                    set_usercode, kmlock.zwave_js_lock_node, code_slot_num, pin
+                )
             except BaseZwaveJSServerError as e:
                 _LOGGER.error(
                     "[Coordinator] %s: Code Slot %s: Unable to set PIN. %s: %s",
@@ -1412,7 +1431,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             and kmlock.zwave_js_lock_node
         ):
             try:
-                await clear_usercode(kmlock.zwave_js_lock_node, code_slot_num)
+                await self._throttled(
+                    clear_usercode, kmlock.zwave_js_lock_node, code_slot_num
+                )
             except BaseZwaveJSServerError as e:
                 _LOGGER.error(
                     "[Coordinator] %s: Code Slot %s: Unable to clear PIN. %s: %s",
@@ -1429,7 +1450,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                     code_slot_num,
                 )
             try:
-                usercode: ZwaveJSCodeSlot = get_usercode(kmlock.zwave_js_lock_node, code_slot_num)
+                usercode: ZwaveJSCodeSlot = await self._throttled(
+                    get_usercode, kmlock.zwave_js_lock_node, code_slot_num
+                )
             except BaseZwaveJSServerError as e:
                 _LOGGER.error(
                     "[Coordinator] %s: Code Slot %s: Unable to confirm PIN is cleared. %s: %s",
@@ -1655,7 +1678,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             and kmlock.connected
             and prev_lock_connected
         ):
-            kmlock_node_state: MutableMapping = dump_node_state(kmlock.zwave_js_lock_node)
+            kmlock_node_state: MutableMapping = await self.hass.async_add_executor_job(
+                dump_node_state, kmlock.zwave_js_lock_node
+            )
             _LOGGER.debug(
                 "[connect_and_update_lock] %s: node_status: %s",
                 kmlock.lock_name,
@@ -1704,7 +1729,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             kmlock.zwave_js_lock_node = client.driver.controller.nodes[node_id]
         kmlock.zwave_js_lock_device = lock_dev_reg_entry
         if kmlock.zwave_js_lock_node:
-            kmlock_node_state = dump_node_state(kmlock.zwave_js_lock_node)
+            kmlock_node_state = await self.hass.async_add_executor_job(
+                dump_node_state, kmlock.zwave_js_lock_node
+            )
         _LOGGER.debug(
             "[connect_and_update_lock] %s: node_status: %s",
             kmlock.lock_name,
@@ -1729,12 +1756,36 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         await self._clear_pending_quick_refresh()
 
         # Update all keymaster locks
-        for keymaster_config_entry_id in self.kmlocks:
-            await self._update_lock_data(keymaster_config_entry_id=keymaster_config_entry_id)
+        results = await asyncio.gather(
+            *(
+                self._update_lock_data(keymaster_config_entry_id=keymaster_config_entry_id)
+                for keymaster_config_entry_id in self.kmlocks
+            ),
+            return_exceptions=True,
+        )
+        for res in results:
+            if isinstance(res, Exception):
+                _LOGGER.error(
+                    "[Coordinator] Error updating lock data. %s: %s",
+                    res.__class__.__qualname__,
+                    res,
+                )
 
         # Propagate parent kmlock settings to child kmlocks
-        for keymaster_config_entry_id in self.kmlocks:
-            await self._sync_child_locks(keymaster_config_entry_id=keymaster_config_entry_id)
+        results = await asyncio.gather(
+            *(
+                self._sync_child_locks(keymaster_config_entry_id=keymaster_config_entry_id)
+                for keymaster_config_entry_id in self.kmlocks
+            ),
+            return_exceptions=True,
+        )
+        for res in results:
+            if isinstance(res, Exception):
+                _LOGGER.error(
+                    "[Coordinator] Error syncing child locks. %s: %s",
+                    res.__class__.__qualname__,
+                    res,
+                )
 
         # Handle sync status update if necessary
         if self._sync_status_counter > SYNC_STATUS_THRESHOLD:
@@ -1779,7 +1830,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             _LOGGER.error("[Coordinator] %s: Z-Wave JS Node not defined", kmlock.lock_name)
             return
 
-        usercodes: list[ZwaveJSCodeSlot] = await KeymasterCoordinator._get_usercodes_from_node(
+        usercodes: list[ZwaveJSCodeSlot] = await self._get_usercodes_from_node(
             node=node, kmlock=kmlock
         )
         _LOGGER.debug(
@@ -1794,13 +1845,12 @@ class KeymasterCoordinator(DataUpdateCoordinator):
 
         await self._update_code_slots(kmlock=kmlock, usercodes=usercodes)
 
-    @staticmethod
     async def _get_usercodes_from_node(
-        node: ZwaveJSNode, kmlock: KeymasterLock
+        self, node: ZwaveJSNode, kmlock: KeymasterLock
     ) -> list[ZwaveJSCodeSlot]:
         """Get usercodes from Z-Wave JS lock node."""
         try:
-            return get_usercodes(node)
+            return await self._throttled(get_usercodes, node)
         except FailedZWaveCommand as e:
             _LOGGER.error(
                 "[Coordinator] %s: Z-Wave JS Command Failed. %s: %s",
@@ -1814,14 +1864,32 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         self, kmlock: KeymasterLock, usercodes: list[ZwaveJSCodeSlot]
     ) -> None:
         """Update the code slots for a keymaster lock."""
-        # Check active status of code slots and set/clear PINs on Z-Wave JS Lock
+        tasks: list[Awaitable[Any]] = []
         if kmlock.code_slots:
             for code_slot_num, kmslot in kmlock.code_slots.items():
-                await self._update_slot(kmlock=kmlock, kmslot=kmslot, code_slot_num=code_slot_num)
+                tasks.append(
+                    self._update_slot(
+                        kmlock=kmlock,
+                        kmslot=kmslot,
+                        code_slot_num=code_slot_num,
+                    )
+                )
 
-        # Get usercodes from Z-Wave JS Lock and update kmlock PINs
         for usercode_slot in usercodes:
-            await self._sync_usercode(kmlock=kmlock, usercode_slot=usercode_slot)
+            tasks.append(
+                self._sync_usercode(kmlock=kmlock, usercode_slot=usercode_slot)
+            )
+
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for res in results:
+                if isinstance(res, Exception):
+                    _LOGGER.error(
+                        "[Coordinator] %s: Error updating code slots. %s: %s",
+                        kmlock.lock_name,
+                        res.__class__.__qualname__,
+                        res,
+                    )
 
     async def _update_slot(
         self, kmlock: KeymasterLock, kmslot: KeymasterCodeSlot, code_slot_num: int
@@ -1856,9 +1924,18 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             return
 
         if in_use is None and code_slot_num in kmlock.code_slots:
-            usercode_resp: ZwaveJSCodeSlot = await get_usercode_from_node(
-                kmlock.zwave_js_lock_node, code_slot_num
-            )
+            try:
+                usercode_resp: ZwaveJSCodeSlot = await self._throttled(
+                    get_usercode_from_node, kmlock.zwave_js_lock_node, code_slot_num
+                )
+            except BaseZwaveJSServerError as e:
+                _LOGGER.error(
+                    "[Coordinator] %s: Unable to fetch usercode. %s: %s",
+                    kmlock.lock_name,
+                    e.__class__.__qualname__,
+                    e,
+                )
+                return
             usercode = usercode_slot[ZWAVEJS_ATTR_USERCODE] = usercode_resp[ZWAVEJS_ATTR_USERCODE]
             in_use = usercode_slot[ZWAVEJS_ATTR_IN_USE] = usercode_resp[ZWAVEJS_ATTR_IN_USE]
 
@@ -1924,8 +2001,21 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         ):
             return
 
-        for child_entry_id in kmlock.child_config_entry_ids:
-            await self._sync_child_lock(kmlock, child_entry_id)
+        results = await asyncio.gather(
+            *(
+                self._sync_child_lock(kmlock, child_entry_id)
+                for child_entry_id in kmlock.child_config_entry_ids
+            ),
+            return_exceptions=True,
+        )
+        for res in results:
+            if isinstance(res, Exception):
+                _LOGGER.error(
+                    "[Coordinator] %s: Error syncing child lock. %s: %s",
+                    kmlock.lock_name,
+                    res.__class__.__qualname__,
+                    res,
+                )
 
     async def _sync_child_lock(self, kmlock: KeymasterLock, child_entry_id: str) -> None:
         """Sync the settings for a child lock."""
@@ -1957,6 +2047,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         """Update code slots on a child lock based on parent settings."""
         if not kmlock.code_slots:
             return
+        tasks: list[Awaitable[Any]] = []
         for code_slot_num, kmslot in kmlock.code_slots.items():
             if not child_kmlock.code_slots or code_slot_num not in child_kmlock.code_slots:
                 continue
@@ -1991,17 +2082,34 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             ):
                 self._quick_refresh = True
                 if not kmslot.enabled or not kmslot.active or not kmslot.pin:
-                    await self.clear_pin_from_lock(
-                        config_entry_id=child_kmlock.keymaster_config_entry_id,
-                        code_slot_num=code_slot_num,
-                        override=True,
+                    tasks.append(
+                        self.clear_pin_from_lock(
+                            config_entry_id=child_kmlock.keymaster_config_entry_id,
+                            code_slot_num=code_slot_num,
+                            override=True,
+                        )
                     )
                 else:
-                    await self.set_pin_on_lock(
-                        config_entry_id=child_kmlock.keymaster_config_entry_id,
-                        code_slot_num=code_slot_num,
-                        pin=kmslot.pin,
-                        override=True,
+                    tasks.append(
+                        self.set_pin_on_lock(
+                            config_entry_id=child_kmlock.keymaster_config_entry_id,
+                            code_slot_num=code_slot_num,
+                            pin=kmslot.pin,
+                            override=True,
+                        )
+                    )
+            await asyncio.sleep(0)
+
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for res in results:
+                if isinstance(res, Exception):
+                    _LOGGER.error(
+                        "[Coordinator] %s/%s: Error updating child code slots. %s: %s",
+                        kmlock.lock_name,
+                        child_kmlock.lock_name,
+                        res.__class__.__qualname__,
+                        res,
                     )
 
     async def _schedule_quick_refresh_if_needed(self) -> None:
