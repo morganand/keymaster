@@ -1451,7 +1451,10 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 )
             try:
                 usercode: ZwaveJSCodeSlot = await self._throttled(
-                    get_usercode, kmlock.zwave_js_lock_node, code_slot_num
+                    self.hass.async_add_executor_job,
+                    get_usercode,
+                    kmlock.zwave_js_lock_node,
+                    code_slot_num,
                 )
             except BaseZwaveJSServerError as e:
                 _LOGGER.error(
@@ -1853,7 +1856,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
     ) -> list[ZwaveJSCodeSlot]:
         """Get usercodes from Z-Wave JS lock node."""
         try:
-            return await self._throttled(get_usercodes, node)
+            return await self._throttled(
+                self.hass.async_add_executor_job, get_usercodes, node
+            )
         except FailedZWaveCommand as e:
             _LOGGER.error(
                 "[Coordinator] %s: Z-Wave JS Command Failed. %s: %s",
@@ -1940,21 +1945,20 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 )
                 return
             usercode = usercode_slot[ZWAVEJS_ATTR_USERCODE] = usercode_resp[ZWAVEJS_ATTR_USERCODE]
-            in_use = usercode_slot[ZWAVEJS_ATTR_IN_USE] = usercode_resp[ZWAVEJS_ATTR_IN_USE]
+            usercode_slot[ZWAVEJS_ATTR_IN_USE] = usercode_resp[ZWAVEJS_ATTR_IN_USE]
 
-        await self._sync_pin(kmlock, code_slot_num, usercode, in_use)
+        await self._sync_pin(kmlock, code_slot_num, usercode)
 
     async def _sync_pin(
         self,
         kmlock: KeymasterLock,
         code_slot_num: int,
         usercode: str,
-        in_use: bool | None,
     ) -> None:
         """Sync the pin with the lock based on conditions."""
         if not kmlock.code_slots:
             return
-        if (in_use is False) or usercode == "":
+        if not usercode:
             if (
                 not kmlock.code_slots[code_slot_num].enabled
                 or not kmlock.code_slots[code_slot_num].active
