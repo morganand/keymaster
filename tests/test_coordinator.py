@@ -63,6 +63,7 @@ sys.modules["homeassistant.components.zwave_js.const"] = ha_zwave_const
 from custom_components.keymaster.coordinator import (
     ZWAVE_MAX_PARALLEL,
     ZWAVE_TX_INTERVAL,
+    TIMEOUT_FACTOR,
     KeymasterCoordinator,
 )
 from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
@@ -301,7 +302,7 @@ async def test_update_timeout_scales_with_slots(mock_coordinator):
     mock_coordinator.update_timeout = 10
     mock_coordinator._timeout = 10
     mock_coordinator._recalc_update_timeout()
-    expected = (99 * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL + 10
+    expected = (99 * ZWAVE_TX_INTERVAL * TIMEOUT_FACTOR) / ZWAVE_MAX_PARALLEL + 10
     assert mock_coordinator._timeout >= expected
     assert mock_coordinator.update_timeout == mock_coordinator._timeout
 
@@ -319,7 +320,7 @@ async def test_update_timeout_uses_declared_slots(mock_coordinator):
     mock_coordinator.update_timeout = 10
     mock_coordinator._timeout = 10
     mock_coordinator._recalc_update_timeout()
-    expected = (99 * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL + 10
+    expected = (99 * ZWAVE_TX_INTERVAL * TIMEOUT_FACTOR) / ZWAVE_MAX_PARALLEL + 10
     assert mock_coordinator._timeout >= expected
 
 
@@ -338,7 +339,7 @@ async def test_update_timeout_scales_with_security(mock_coordinator):
     mock_coordinator.update_timeout = 10
     mock_coordinator._timeout = 10
     mock_coordinator._recalc_update_timeout()
-    expected = (99 * 3 * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL + 10
+    expected = (99 * 3 * ZWAVE_TX_INTERVAL * TIMEOUT_FACTOR) / ZWAVE_MAX_PARALLEL + 10
     assert mock_coordinator._timeout >= expected
 
 

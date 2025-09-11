@@ -104,6 +104,7 @@ _LOGGER: logging.Logger = logging.getLogger(__name__)
 
 ZWAVE_MAX_PARALLEL = 2  # max in-flight messages
 ZWAVE_TX_INTERVAL = 0.2  # seconds between sends ≈5 msgs/s
+TIMEOUT_FACTOR = 3  # conservative commands-per-slot multiplier
 
 
 class KeymasterCoordinator(DataUpdateCoordinator):
@@ -259,7 +260,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             ),
             default=0,
         )
-        estimated = (max_weighted_slots * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL
+        estimated = (
+            max_weighted_slots * ZWAVE_TX_INTERVAL * TIMEOUT_FACTOR
+        ) / ZWAVE_MAX_PARALLEL
         timeout = max(10, estimated + 10)
         # DataUpdateCoordinator uses _timeout internally; store both for clarity
         self.update_timeout = timeout
