@@ -1,11 +1,11 @@
 """Tests for the Coordinator."""
 
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
-import sys
-from types import ModuleType
-
 import asyncio
 import logging
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
 import pytest
 
 # Stub zwave_js_server modules to avoid heavy dependencies
@@ -19,14 +19,17 @@ const_mod.ATTR_IN_USE = "in_use"
 const_mod.ATTR_USERCODE = "usercode"
 sys.modules["zwave_js_server.const.command_class.lock"] = const_mod
 main_const = ModuleType("const")
-class DummyCommandClass:  # noqa: D401 - simple placeholder
+class DummyCommandClass:
     pass
 
-class DummyRemoveNodeReason:  # noqa: D401 - simple placeholder
+class DummyRemoveNodeReason:
     pass
 
 main_const.CommandClass = DummyCommandClass
 main_const.RemoveNodeReason = DummyRemoveNodeReason
+class DummySecurityClass:
+    S0_Legacy = 1
+main_const.SecurityClass = DummySecurityClass
 sys.modules["zwave_js_server.const"] = main_const
 exc_mod = ModuleType("exceptions")
 exc_mod.BaseZwaveJSServerError = Exception
@@ -58,14 +61,14 @@ ha_zwave_const.DOMAIN = "zwave_js"
 sys.modules["homeassistant.components.zwave_js.const"] = ha_zwave_const
 
 from custom_components.keymaster.coordinator import (
-    KeymasterCoordinator,
     ZWAVE_MAX_PARALLEL,
     ZWAVE_TX_INTERVAL,
+    KeymasterCoordinator,
 )
-from homeassistant.exceptions import HomeAssistantError
 from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 
 @pytest.fixture
@@ -320,6 +323,25 @@ async def test_update_timeout_uses_declared_slots(mock_coordinator):
     assert mock_coordinator._timeout >= expected
 
 
+async def test_update_timeout_scales_with_security(mock_coordinator):
+    """Timeout grows when S0 security requires more traffic."""
+    lock = KeymasterLock(
+        lock_name="BigLock",
+        lock_entity_id="lock.big",
+        keymaster_config_entry_id="big",
+        number_of_code_slots=99,
+    )
+    lock.zwave_js_lock_node = SimpleNamespace(
+        highest_security_class=DummySecurityClass.S0_Legacy
+    )
+    mock_coordinator.kmlocks = {"big": lock}
+    mock_coordinator.update_timeout = 10
+    mock_coordinator._timeout = 10
+    mock_coordinator._recalc_update_timeout()
+    expected = (99 * 3 * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL + 10
+    assert mock_coordinator._timeout >= expected
+
+
 async def test_add_lock_propagates_refresh_errors(mock_coordinator):
     """add_lock should surface refresh errors."""
     mock_coordinator._initial_setup_done_event = asyncio.Event()
@@ -328,7 +350,7 @@ async def test_add_lock_propagates_refresh_errors(mock_coordinator):
     mock_coordinator._update_door_and_lock_state = AsyncMock()
     mock_coordinator._update_listeners = AsyncMock()
     mock_coordinator._setup_timer = AsyncMock()
-    mock_coordinator.async_refresh = AsyncMock(side_effect=asyncio.TimeoutError("boom"))
+    mock_coordinator.async_refresh = AsyncMock(side_effect=TimeoutError("boom"))
     lock = KeymasterLock(
         lock_name="Test",
         lock_entity_id="lock.test",

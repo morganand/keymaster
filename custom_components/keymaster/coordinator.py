@@ -6,16 +6,17 @@ import asyncio
 import base64
 from collections.abc import Awaitable, Callable, MutableMapping
 import contextlib
-import inspect
 from dataclasses import fields, is_dataclass
 from datetime import datetime as dt, time as dt_time, timedelta
 import functools
+import inspect
 import json
 import logging
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin
 
 from zwave_js_server.client import Client as ZwaveJSClient
+from zwave_js_server.const import SecurityClass
 from zwave_js_server.const.command_class.lock import (
     ATTR_CODE_SLOT as ZWAVEJS_ATTR_CODE_SLOT,
     ATTR_IN_USE as ZWAVEJS_ATTR_IN_USE,
@@ -51,8 +52,8 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import CoreState, Event, EventStateChangedData, HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util, slugify
@@ -137,7 +138,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             try:
                 call = func(*a, **kw) if callable(func) else func
                 return await call if inspect.isawaitable(call) else call
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 _LOGGER.error(
                     "[Coordinator] Z-Wave command failed. %s: %s",
                     e.__class__.__qualname__,
@@ -231,25 +232,41 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 await self.delete_lock_by_config_entry_id(config_entry_id)
             _LOGGER.debug("================================")
 
+    def _get_security_multiplier(self, lock: KeymasterLock) -> int:
+        """Return timeout multiplier based on lock security class."""
+        node = lock.zwave_js_lock_node
+        if node is None:
+            return 1
+        try:
+            security = getattr(node, "highest_security_class", None)
+            if security is None and hasattr(node, "get_highest_security_class"):
+                security = node.get_highest_security_class()
+        except Exception:  # noqa: BLE001
+            return 1
+        return 3 if security == SecurityClass.S0_Legacy else 1
+
     def _recalc_update_timeout(self) -> None:
-        """Recalculate coordinator update timeout based on slot count."""
-        max_slots = max(
+        """Recalculate coordinator update timeout based on slot count and security."""
+        max_weighted_slots = max(
             (
-                len(lock.code_slots)
-                if lock.code_slots is not None
-                else (lock.number_of_code_slots or 0)
+                (
+                    len(lock.code_slots)
+                    if lock.code_slots is not None
+                    else (lock.number_of_code_slots or 0)
+                )
+                * self._get_security_multiplier(lock)
                 for lock in self.kmlocks.values()
             ),
             default=0,
         )
-        estimated = (max_slots * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL
+        estimated = (max_weighted_slots * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL
         timeout = max(10, estimated + 10)
         # DataUpdateCoordinator uses _timeout internally; store both for clarity
         self.update_timeout = timeout
         self._timeout = timeout
         _LOGGER.debug(
-            "[recalc_update_timeout] max_slots=%s, update_timeout=%s",
-            max_slots,
+            "[recalc_update_timeout] weighted_slots=%s, update_timeout=%s",
+            max_weighted_slots,
             timeout,
         )
 
@@ -1171,7 +1188,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 e,
             )
             raise HomeAssistantError("Timeout while adding lock") from e
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             _LOGGER.error(
                 "[add_lock] %s: Error refreshing data. %s: %s",
                 kmlock.lock_name,
