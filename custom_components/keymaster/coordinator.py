@@ -242,7 +242,7 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             ),
             default=0,
         )
-        estimated = (max_slots * ZWAVE_TX_INTERVAL * 16) / ZWAVE_MAX_PARALLEL
+        estimated = (max_slots * ZWAVE_TX_INTERVAL * 32) / ZWAVE_MAX_PARALLEL
         timeout = max(10, estimated + 10)
         # DataUpdateCoordinator uses _timeout internally; store both for clarity
         self.update_timeout = timeout
