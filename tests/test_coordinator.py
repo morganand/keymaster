@@ -1,10 +1,61 @@
 """Tests for the Coordinator."""
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
+import sys
+from types import ModuleType
 
 import asyncio
 import logging
 import pytest
+
+# Stub zwave_js_server modules to avoid heavy dependencies
+zwave_module = ModuleType("zwave_js_server")
+sys.modules.setdefault("zwave_js_server", zwave_module)
+sys.modules.setdefault("zwave_js_server.client", ModuleType("client"))
+sys.modules["zwave_js_server.client"].Client = MagicMock
+const_mod = ModuleType("lock")
+const_mod.ATTR_CODE_SLOT = "code_slot"
+const_mod.ATTR_IN_USE = "in_use"
+const_mod.ATTR_USERCODE = "usercode"
+sys.modules["zwave_js_server.const.command_class.lock"] = const_mod
+main_const = ModuleType("const")
+class DummyCommandClass:  # noqa: D401 - simple placeholder
+    pass
+
+class DummyRemoveNodeReason:  # noqa: D401 - simple placeholder
+    pass
+
+main_const.CommandClass = DummyCommandClass
+main_const.RemoveNodeReason = DummyRemoveNodeReason
+sys.modules["zwave_js_server.const"] = main_const
+exc_mod = ModuleType("exceptions")
+exc_mod.BaseZwaveJSServerError = Exception
+exc_mod.FailedZWaveCommand = Exception
+exc_mod.InvalidServerVersion = Exception
+exc_mod.NotConnected = Exception
+sys.modules["zwave_js_server.exceptions"] = exc_mod
+node_mod = ModuleType("node")
+node_mod.Node = MagicMock
+sys.modules["zwave_js_server.model.node"] = node_mod
+lock_mod = ModuleType("lock")
+lock_mod.CodeSlot = dict
+lock_mod.clear_usercode = AsyncMock()
+lock_mod.get_usercode = MagicMock()
+lock_mod.get_usercode_from_node = AsyncMock()
+lock_mod.get_usercodes = MagicMock()
+lock_mod.set_usercode = AsyncMock()
+sys.modules["zwave_js_server.util.lock"] = lock_mod
+util_node_mod = ModuleType("node_util")
+util_node_mod.dump_node_state = MagicMock()
+sys.modules["zwave_js_server.util.node"] = util_node_mod
+
+ha_zwave_mod = ModuleType("homeassistant.components.zwave_js")
+ha_zwave_mod.ZWAVE_JS_NOTIFICATION_EVENT = "zwave_js_notification"
+sys.modules["homeassistant.components.zwave_js"] = ha_zwave_mod
+ha_zwave_const = ModuleType("homeassistant.components.zwave_js.const")
+ha_zwave_const.ATTR_PARAMETERS = "parameters"
+ha_zwave_const.DOMAIN = "zwave_js"
+sys.modules["homeassistant.components.zwave_js.const"] = ha_zwave_const
 
 from custom_components.keymaster.coordinator import (
     KeymasterCoordinator,
@@ -200,6 +251,14 @@ class TestThrottled:
                 with pytest.raises(Exception):
                     await mock_coordinator._throttled(coro)
         assert "boom" in caplog.text
+
+    async def test_throttled_handles_sync_function(self, mock_coordinator):
+        mock_coordinator._zwave_sem = asyncio.Semaphore(1)
+        func = Mock(return_value="ok")
+        with patch("asyncio.sleep", new=AsyncMock()):
+            result = await mock_coordinator._throttled(func, 1, test=2)
+        func.assert_called_once_with(1, test=2)
+        assert result == "ok"
 
 
 class TestAsyncUpdateData:

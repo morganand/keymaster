@@ -6,6 +6,7 @@ import asyncio
 import base64
 from collections.abc import Awaitable, Callable, MutableMapping
 import contextlib
+import inspect
 from dataclasses import fields, is_dataclass
 from datetime import datetime as dt, time as dt_time, timedelta
 import functools
@@ -129,11 +130,12 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         self._json_folder: str = self.hass.config.path("custom_components", DOMAIN, "json_kmlocks")
         self._json_filename: str = f"{DOMAIN}_kmlocks.json"
 
-    async def _throttled(self, coro, *a, **kw):
+    async def _throttled(self, func: Awaitable | Callable, *a, **kw):
         async with self._zwave_sem:
             await asyncio.sleep(ZWAVE_TX_INTERVAL)
             try:
-                return await coro(*a, **kw)
+                call = func(*a, **kw) if callable(func) else func
+                return await call if inspect.isawaitable(call) else call
             except Exception as e:  # noqa: BLE001
                 _LOGGER.error(
                     "[Coordinator] Z-Wave command failed. %s: %s",
