@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.keymaster.config_flow import _get_entities
+from custom_components.keymaster.config_flow import _get_entities, _get_locks_in_use
 from custom_components.keymaster.const import (
     CONF_ADVANCED_DATE_RANGE,
     CONF_ADVANCED_DAY_OF_WEEK,
@@ -22,9 +22,12 @@ from custom_components.keymaster.const import (
     CONF_PARENT_ENTRY_ID,
     CONF_SLOTS,
     CONF_START,
+    COORDINATOR,
     DOMAIN,
     NONE_TEXT,
 )
+from custom_components.keymaster.coordinator import KeymasterCoordinator
+from custom_components.keymaster.lock import KeymasterLock
 from homeassistant import config_entries
 from homeassistant.components.lock import DOMAIN as LOCK_DOMAIN
 from homeassistant.components.lock.const import LockState
@@ -362,3 +365,16 @@ async def test_get_entities(hass, lock_kwikset_910, client, integration):
         hass, LOCK_DOMAIN, extra_entities=["lock.fake"], exclude_entities=["lock.fake"]
     )
     assert "(none)" in _get_entities(hass, SCRIPT_DOMAIN, extra_entities=[NONE_TEXT])
+
+
+async def test_get_locks_in_use_handles_missing_data(hass):
+    """Handle missing coordinator data when listing locks."""
+    coordinator = KeymasterCoordinator(hass)
+    hass.data.setdefault(DOMAIN, {})[COORDINATOR] = coordinator
+    coordinator.data = None
+    coordinator.kmlocks = {
+        "1": KeymasterLock(
+            lock_name="Front", lock_entity_id="lock.front", keymaster_config_entry_id="1"
+        )
+    }
+    assert _get_locks_in_use(hass) == ["lock.front"]

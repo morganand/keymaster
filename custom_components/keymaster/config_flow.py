@@ -180,7 +180,8 @@ def _get_locks_in_use(hass: HomeAssistant, exclude: str | None = None) -> list[s
         return []
     data: list[str] = []
     coordinator: KeymasterCoordinator = hass.data[DOMAIN][COORDINATOR]
-    data.extend([kmlock.lock_entity_id for kmlock in coordinator.data.values()])
+    kmlocks = (coordinator.data or coordinator.kmlocks).values()
+    data.extend([kmlock.lock_entity_id for kmlock in kmlocks])
     if exclude and exclude in data:
         data.remove(exclude)
 

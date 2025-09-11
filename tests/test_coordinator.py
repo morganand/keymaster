@@ -380,3 +380,16 @@ async def test_add_lock_handles_cancelled_error(mock_coordinator):
         await mock_coordinator.add_lock(lock)
 
 
+async def test_rebuild_lock_relationships_handles_missing_child(mock_coordinator):
+    """Orphaned child IDs are removed without error."""
+    parent = KeymasterLock(
+        lock_name="Parent",
+        lock_entity_id="lock.parent",
+        keymaster_config_entry_id="parent",
+        child_config_entry_ids=["missing"],
+    )
+    mock_coordinator.kmlocks = {"parent": parent}
+    await mock_coordinator._rebuild_lock_relationships()
+    assert parent.child_config_entry_ids == []
+
+

@@ -496,16 +496,14 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                         if keymaster_config_entry_id not in parent_lock.child_config_entry_ids:
                             parent_lock.child_config_entry_ids.append(keymaster_config_entry_id)
                         break
-            for child_config_entry_id in kmlock.child_config_entry_ids:
-                if (
-                    child_config_entry_id not in self.kmlocks
-                    or self.kmlocks[child_config_entry_id].parent_config_entry_id
-                    != keymaster_config_entry_id
-                ):
+            for child_config_entry_id in list(kmlock.child_config_entry_ids):
+                child_lock = self.kmlocks.get(child_config_entry_id)
+                if not child_lock or child_lock.parent_config_entry_id != keymaster_config_entry_id:
                     with contextlib.suppress(ValueError):
-                        self.kmlocks[child_config_entry_id].child_config_entry_ids.remove(
-                            child_config_entry_id
-                        )
+                        if child_lock:
+                            child_lock.child_config_entry_ids.remove(child_config_entry_id)
+                    with contextlib.suppress(ValueError):
+                        kmlock.child_config_entry_ids.remove(child_config_entry_id)
 
     async def _handle_zwave_js_lock_event(self, kmlock: KeymasterLock, event: Event) -> None:
         """Handle Z-Wave JS event."""
