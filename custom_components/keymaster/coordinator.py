@@ -52,6 +52,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import CoreState, Event, EventStateChangedData, HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util, slugify
@@ -240,8 +241,8 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             ),
             default=0,
         )
-        estimated = (max_slots * ZWAVE_TX_INTERVAL * 8) / ZWAVE_MAX_PARALLEL
-        self.update_timeout = max(10, estimated + 5)
+        estimated = (max_slots * ZWAVE_TX_INTERVAL * 16) / ZWAVE_MAX_PARALLEL
+        self.update_timeout = max(10, estimated + 10)
         _LOGGER.debug(
             "[recalc_update_timeout] max_slots=%s, update_timeout=%s",
             max_slots,
@@ -1158,6 +1159,14 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         await self._setup_timer(kmlock)
         try:
             await self.async_refresh()
+        except asyncio.CancelledError as e:
+            _LOGGER.error(
+                "[add_lock] %s: Refresh cancelled. %s: %s",
+                kmlock.lock_name,
+                e.__class__.__qualname__,
+                e,
+            )
+            raise HomeAssistantError("Timeout while adding lock") from e
         except Exception as e:  # noqa: BLE001
             _LOGGER.error(
                 "[add_lock] %s: Error refreshing data. %s: %s",
@@ -1174,6 +1183,8 @@ class KeymasterCoordinator(DataUpdateCoordinator):
                 err.__class__.__qualname__,
                 err,
             )
+            if isinstance(err, asyncio.CancelledError):
+                raise HomeAssistantError("Timeout while adding lock") from err
             raise err
         return
 

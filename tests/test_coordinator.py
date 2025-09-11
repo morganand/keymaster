@@ -62,6 +62,7 @@ from custom_components.keymaster.coordinator import (
     ZWAVE_MAX_PARALLEL,
     ZWAVE_TX_INTERVAL,
 )
+from homeassistant.exceptions import HomeAssistantError
 from custom_components.keymaster.lock import KeymasterCodeSlot, KeymasterLock
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -296,7 +297,7 @@ async def test_update_timeout_scales_with_slots(mock_coordinator):
     mock_coordinator.kmlocks = {"big": lock}
     mock_coordinator.update_timeout = 10
     mock_coordinator._recalc_update_timeout()
-    expected = (99 * ZWAVE_TX_INTERVAL * 8) / ZWAVE_MAX_PARALLEL + 5
+    expected = (99 * ZWAVE_TX_INTERVAL * 16) / ZWAVE_MAX_PARALLEL + 10
     assert mock_coordinator.update_timeout >= expected
 
 
@@ -316,6 +317,25 @@ async def test_add_lock_propagates_refresh_errors(mock_coordinator):
         code_slots={1: KeymasterCodeSlot(number=1)},
     )
     with pytest.raises(asyncio.TimeoutError):
+        await mock_coordinator.add_lock(lock)
+
+
+async def test_add_lock_handles_cancelled_error(mock_coordinator):
+    """add_lock converts cancellation to HomeAssistantError."""
+    mock_coordinator._initial_setup_done_event = asyncio.Event()
+    mock_coordinator._initial_setup_done_event.set()
+    mock_coordinator._rebuild_lock_relationships = AsyncMock()
+    mock_coordinator._update_door_and_lock_state = AsyncMock()
+    mock_coordinator._update_listeners = AsyncMock()
+    mock_coordinator._setup_timer = AsyncMock()
+    mock_coordinator.async_refresh = AsyncMock(side_effect=asyncio.CancelledError())
+    lock = KeymasterLock(
+        lock_name="Test",
+        lock_entity_id="lock.test",
+        keymaster_config_entry_id="test",
+        code_slots={1: KeymasterCodeSlot(number=1)},
+    )
+    with pytest.raises(HomeAssistantError):
         await mock_coordinator.add_lock(lock)
 
 

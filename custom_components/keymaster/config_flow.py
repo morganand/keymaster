@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import MutableMapping
+import asyncio
 import logging
 from typing import Any
 
@@ -344,6 +345,27 @@ async def _start_config_flow(
                 cls.hass.config_entries.async_update_entry(cls._entry, data=user_input)
                 try:
                     await cls.hass.config_entries.async_reload(entry_id)
+                except asyncio.CancelledError:
+                    _LOGGER.error(
+                        "[start_config_flow] Failed to reload entry. CancelledError",
+                    )
+                    errors["base"] = "add_lock_failed"
+                    description_placeholders["error"] = "timeout"
+                    data_schema = _get_schema(
+                        hass=cls.hass,
+                        user_input=user_input,
+                        default_dict=user_input,
+                        entry_id=entry_id,
+                        flow=cls,
+                    )
+                    if not isinstance(data_schema, vol.Schema):
+                        return data_schema
+                    return cls.async_show_form(
+                        step_id=step_id,
+                        data_schema=data_schema,
+                        errors=errors,
+                        description_placeholders=description_placeholders,
+                    )
                 except Exception as e:  # noqa: BLE001
                     _LOGGER.error(
                         "[start_config_flow] Failed to reload entry. %s: %s",
