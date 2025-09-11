@@ -236,8 +236,9 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         max_slots = max(
             (
                 len(lock.code_slots)
+                if lock.code_slots is not None
+                else (lock.number_of_code_slots or 0)
                 for lock in self.kmlocks.values()
-                if lock.code_slots
             ),
             default=0,
         )

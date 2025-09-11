@@ -303,6 +303,23 @@ async def test_update_timeout_scales_with_slots(mock_coordinator):
     assert mock_coordinator.update_timeout == mock_coordinator._timeout
 
 
+async def test_update_timeout_uses_declared_slots(mock_coordinator):
+    """Timeout uses number_of_code_slots when code_slots are undefined."""
+    lock = KeymasterLock(
+        lock_name="BigLock",
+        lock_entity_id="lock.big",
+        keymaster_config_entry_id="big",
+        number_of_code_slots=99,
+        code_slots=None,
+    )
+    mock_coordinator.kmlocks = {"big": lock}
+    mock_coordinator.update_timeout = 10
+    mock_coordinator._timeout = 10
+    mock_coordinator._recalc_update_timeout()
+    expected = (99 * ZWAVE_TX_INTERVAL * 16) / ZWAVE_MAX_PARALLEL + 10
+    assert mock_coordinator._timeout >= expected
+
+
 async def test_add_lock_propagates_refresh_errors(mock_coordinator):
     """add_lock should surface refresh errors."""
     mock_coordinator._initial_setup_done_event = asyncio.Event()
