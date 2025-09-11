@@ -240,8 +240,13 @@ class KeymasterCoordinator(DataUpdateCoordinator):
             ),
             default=0,
         )
-        estimated = (max_slots * ZWAVE_TX_INTERVAL * 4) / ZWAVE_MAX_PARALLEL
+        estimated = (max_slots * ZWAVE_TX_INTERVAL * 8) / ZWAVE_MAX_PARALLEL
         self.update_timeout = max(10, estimated + 5)
+        _LOGGER.debug(
+            "[recalc_update_timeout] max_slots=%s, update_timeout=%s",
+            max_slots,
+            self.update_timeout,
+        )
 
     @staticmethod
     def _encode_pin(pin: str, unique_id: str) -> str:
@@ -1151,7 +1156,25 @@ class KeymasterCoordinator(DataUpdateCoordinator):
         await self._update_door_and_lock_state()
         await self._update_listeners(kmlock)
         await self._setup_timer(kmlock)
-        await self.async_refresh()
+        try:
+            await self.async_refresh()
+        except Exception as e:  # noqa: BLE001
+            _LOGGER.error(
+                "[add_lock] %s: Error refreshing data. %s: %s",
+                kmlock.lock_name,
+                e.__class__.__qualname__,
+                e,
+            )
+            raise
+        if self.last_exception:
+            err = self.last_exception
+            _LOGGER.error(
+                "[add_lock] %s: Error refreshing data. %s: %s",
+                kmlock.lock_name,
+                err.__class__.__qualname__,
+                err,
+            )
+            raise err
         return
 
     async def _update_lock(self, new: KeymasterLock) -> bool:
